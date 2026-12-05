@@ -1,0 +1,241 @@
+/* ROSEdocs read aloud: sentence finding, highlighting, and a player bar.
+   Voices: natural offline voices in the Windows app (window.quireDesktop.tts),
+   otherwise the device's own voices through speechSynthesis. */
+Q.reader = (() => {
+  const { esc, icon, toast } = Q;
+  const LS = k => { try { return localStorage.getItem('rosedocs.' + k); } catch (e) { return null; } };
+  const setLS = (k, v) => { try { localStorage.setItem('rosedocs.' + k, v); } catch (e) {} };
+
+  /* ---------- sentences from the page ---------- */
+  const BLOCKS = 'p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,pre,figcaption,dt,dd,caption';
+  const seg = window.Intl && Intl.Segmenter ? new Intl.Segmenter('en', { granularity: 'sentence' }) : null;
+  function splitSentences(text) {
+    const out = [];
+    if (seg) for (const s of seg.segment(text)) out.push([s.index, s.index + s.segment.length]);
+    else { const re = /[^.!?]+(?:[.!?]+["')\]]*\s*|$)/g; let m; while ((m = re.exec(text)) && m[0]) out.push([m.index, m.index + m[0].length]); }
+    // long sentences are split at commas or spaces so playback starts quickly and highlighting stays close
+    const res = [];
+    for (let [a, b] of out) {
+      while (b - a > 260) {
+        const part = text.slice(a, a + 260);
+        let cut = Math.max(part.lastIndexOf('; '), part.lastIndexOf(', '), part.lastIndexOf(': '));
+        if (cut < 80) cut = part.lastIndexOf(' ');
+        if (cut < 40) cut = 259;
+        res.push([a, a + cut + 1]); a = a + cut + 1;
+      }
+      res.push([a, b]);
+    }
+    return res;
+  }
+  // root: element to read; opts.pieces: 'spans' to treat each child span as a piece of one block (PDF text layer)
+  function sentencesIn(root, opts = {}) {
+    const groups = [];
+    let g = null;
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.parentElement && n.parentElement.closest('script,style,.no-read')) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+      let block = opts.pieces ? root : n.parentElement.closest(BLOCKS);
+      if (!opts.pieces && (!block || !root.contains(block))) { block = n.parentElement.closest('div'); if (!block || !root.contains(block)) block = root; }
+      if (!g || g.block !== block) { g = { block, parts: [], text: '' }; groups.push(g); }
+      if (opts.pieces && g.text) { const pv = n.parentElement.previousSibling; if (pv && pv.nodeName === 'BR') g.text += '\n'; else if (!/\s$/.test(g.text) && !/^\s/.test(n.data)) g.text += ' '; }
+      g.parts.push({ node: n, start: g.text.length }); g.text += n.data;
+    }
+    const out = [];
+    for (const gr of groups) {
+      if (!/[\p{L}\p{N}]/u.test(gr.text)) continue;
+      const at = pos => { // text offset -> [node, offset]
+        let p = gr.parts[0];
+        for (const q of gr.parts) { if (q.start <= pos) p = q; else break; }
+        return [p.node, Math.min(p.node.data.length, Math.max(0, pos - p.start))];
+      };
+      // a short line without closing punctuation (a heading, a list item) ends a sentence by itself
+      const spans = []; let from = 0;
+      gr.text.replace(/\n/g, (m, idx) => { const line = gr.text.slice(gr.text.lastIndexOf('\n', idx - 1) + 1, idx).trim(); if (line && line.length < 60 && !/[,;:\-–(]$/.test(line)) { spans.push([from, idx]); from = idx + 1; } return m; });
+      spans.push([from, gr.text.length]);
+      const parts = [];
+      for (const [f, t] of spans) for (const [a, b] of splitSentences(gr.text.slice(f, t))) parts.push([a + f, b + f]);
+      for (let [a, b] of parts) {
+        while (a < b && /\s/.test(gr.text[a])) a++;
+        while (b > a && /\s/.test(gr.text[b - 1])) b--;
+        const t = gr.text.slice(a, b);
+        if (!/[\p{L}\p{N}]/u.test(t) || /^[\s\d.)(•·\-–]+$/.test(t)) continue; // skip bare list numbers
+        const r = document.createRange();
+        try { r.setStart(...at(a)); const e = at(b); if (e[0] === r.startContainer && e[1] < r.startOffset) e[1] = r.startOffset; r.setEnd(...e); } catch (err) { continue; }
+        out.push({ text: t.replace(/^[^\p{L}\p{N}"'(]+/u, '').replace(/\s+/g, ' '), range: r });
+      }
+    }
+    return out;
+  }
+  // index of the first sentence at or after a caret / selection start
+  function indexFrom(list, node, offset) {
+    if (!node) return 0;
+    const p = document.createRange(); p.setStart(node, offset); p.collapse(true);
+    for (let i = 0; i < list.length; i++) {
+      try { if (list[i].range.compareBoundaryPoints(Range.END_TO_START, p) >= 0 || list[i].range.compareBoundaryPoints(Range.END_TO_END, p) > 0) return i; } catch (e) {}
+    }
+    return 0;
+  }
+
+  /* ---------- highlighting ---------- */
+  const canHL = !!(window.CSS && CSS.highlights && window.Highlight);
+  function highlight(range, scroller) {
+    if (canHL) { if (range) CSS.highlights.set('rd-read', new Highlight(range)); else CSS.highlights.delete('rd-read'); }
+    if (!range || !scroller) return;
+    const r = range.getBoundingClientRect(), s = scroller.getBoundingClientRect();
+    if (!r.height && !r.width) return;
+    if (r.top < s.top + 60 || r.bottom > s.bottom - 110) scroller.scrollBy({ top: r.top - s.top - s.height * 0.33, behavior: 'smooth' });
+  }
+
+  /* ---------- voices ---------- */
+  const desk = window.quireDesktop && window.quireDesktop.tts ? window.quireDesktop.tts : null;
+  let natural = [];
+  const naturalReady = desk ? desk.voices().then(v => { natural = v || []; }).catch(() => { natural = []; }) : Promise.resolve();
+  const sysVoices = () => (window.speechSynthesis ? speechSynthesis.getVoices() : []);
+  function rankSys(v) {
+    const l = (v.lang || '').toLowerCase().replace('_', '-');
+    let s = l === 'en-au' ? 0 : l === 'en-gb' ? 1 : l.startsWith('en') ? 2 : 5;
+    if (/natural|neural|online|google|premium|enhanced/i.test(v.name)) s -= 0.5;
+    return s;
+  }
+  function voiceList() {
+    const list = natural.map(v => ({ id: 'n:' + v.id, label: v.name, kind: 'natural' }));
+    const sys = sysVoices().filter(v => /^en/i.test(v.lang)).sort((a, b) => rankSys(a) - rankSys(b) || a.name.localeCompare(b.name));
+    const other = sysVoices().filter(v => !/^en/i.test(v.lang));
+    sys.concat(other).forEach(v => list.push({ id: 's:' + v.voiceURI, label: v.name.replace(/^Microsoft |^Google /, '') + ' (' + v.lang + ')', kind: 'system', v }));
+    return list;
+  }
+  function pickVoice() {
+    const list = voiceList(), saved = LS('voice');
+    return list.find(v => v.id === saved) || list[0] || null;
+  }
+  if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => { if (bar && bar.isConnected) fillVoices(); };
+
+  /* ---------- engine ---------- */
+  let actx = null, src = null, token = 0;
+  const cache = new Map(); // natural audio prefetch: key -> Promise<{samples,sampleRate}>
+  const keyOf = (t, v, r) => v + '|' + r + '|' + t;
+  function synth(text, voice, rate) {
+    const k = keyOf(text, voice.id, rate);
+    if (!cache.has(k)) { cache.set(k, desk.speak({ text, voice: voice.id.slice(2), speed: rate })); if (cache.size > 12) cache.delete(cache.keys().next().value); }
+    return cache.get(k);
+  }
+  function stopAudio() {
+    token++;
+    if (src) { try { src.onended = null; src.stop(); } catch (e) {} src = null; }
+    if (window.speechSynthesis) speechSynthesis.cancel();
+  }
+  // speak one sentence; resolves true when finished, false when stopped
+  function speakOne(text, voice, rate) {
+    const my = ++token;
+    if (voice && voice.kind === 'natural') {
+      return synth(text, voice, rate).then(a => new Promise(res => {
+        if (my !== token) return res(false);
+        if (!a || !a.samples || !a.samples.length) return res(true);
+        actx = actx || new AudioContext();
+        if (actx.state === 'suspended') actx.resume();
+        const buf = actx.createBuffer(1, a.samples.length, a.sampleRate);
+        buf.copyToChannel(a.samples instanceof Float32Array ? a.samples : new Float32Array(a.samples), 0);
+        src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination);
+        src.onended = () => { src = null; res(my === token); };
+        src.start();
+      })).catch(e => { console.warn('tts', e); toast('The natural voice could not read this. Switching to a system voice.', 4000); return 'fail'; });
+    }
+    return new Promise(res => {
+      if (!window.speechSynthesis) { toast('This device has no read-aloud voices.', 4000); return res(false); }
+      const u = new SpeechSynthesisUtterance(text);
+      if (voice && voice.v) { u.voice = voice.v; u.lang = voice.v.lang; } else u.lang = 'en-AU';
+      u.rate = rate;
+      let done = false;
+      const fin = ok => { if (done) return; done = true; clearInterval(kick); res(ok && my === token); };
+      u.onend = () => fin(true);
+      u.onerror = e => fin(e.error === 'interrupted' || e.error === 'canceled' ? false : true);
+      // Chrome on desktop stops long utterances after about 15 seconds unless nudged
+      const kick = setInterval(() => { if (!speechSynthesis.speaking) return; if (/Android/i.test(navigator.userAgent)) return; speechSynthesis.pause(); speechSynthesis.resume(); }, 10000);
+      speechSynthesis.speak(u);
+    });
+  }
+
+  /* ---------- player ---------- */
+  let bar = null, sess = null;
+  function fillVoices() {
+    const sel = bar.querySelector('[data-rv]'), list = voiceList(), cur = pickVoice();
+    sel.innerHTML = list.length ? list.map(v => `<option value="${esc(v.id)}"${cur && v.id === cur.id ? ' selected' : ''}>${esc(v.label)}</option>`).join('') : '<option value="">Default voice</option>';
+  }
+  function ensureBar() {
+    if (bar && bar.isConnected) return bar;
+    bar = document.createElement('div'); bar.className = 'rd-bar no-read'; bar.setAttribute('role', 'region'); bar.setAttribute('aria-label', 'Read aloud');
+    bar.innerHTML = `<button class="ib" data-ra="prev" title="Previous sentence" aria-label="Previous sentence">${icon('prev')}</button>
+      <button class="ib play" data-ra="toggle" title="Pause" aria-label="Pause">${icon('pause')}</button>
+      <button class="ib" data-ra="next" title="Next sentence" aria-label="Next sentence">${icon('next')}</button>
+      <select data-rr aria-label="Reading speed">${[0.75, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2].map(r => `<option value="${r}">${r}×</option>`).join('')}</select>
+      <select data-rv aria-label="Voice"></select>
+      <span class="rd-pos" aria-live="off"></span>
+      <button class="ib" data-ra="stop" title="Stop reading" aria-label="Stop reading">${icon('close')}</button>`;
+    document.body.appendChild(bar);
+    bar.querySelector('[data-rr]').value = LS('rate') || '1';
+    fillVoices();
+    bar.addEventListener('click', e => {
+      const b = e.target.closest('[data-ra]'); if (!b || !sess) return;
+      const a = b.dataset.ra;
+      if (a === 'toggle') sess.playing ? pause() : play();
+      else if (a === 'stop') stop();
+      else if (a === 'next') jump(sess.i + 1);
+      else if (a === 'prev') jump(sess.i - 1);
+    });
+    bar.querySelector('[data-rr]').addEventListener('change', e => { setLS('rate', e.target.value); if (sess && sess.playing) jump(sess.i); });
+    bar.querySelector('[data-rv]').addEventListener('change', e => { setLS('voice', e.target.value); if (sess && sess.playing) jump(sess.i); });
+    return bar;
+  }
+  function setPlayIcon() {
+    if (!bar) return;
+    const b = bar.querySelector('[data-ra=toggle]');
+    b.innerHTML = icon(sess && sess.playing ? 'pause' : 'play');
+    b.title = b.ariaLabel = sess && sess.playing ? 'Pause' : 'Read';
+    if (sess) bar.querySelector('.rd-pos').textContent = sess.label ? sess.label() : '';
+  }
+  const rate = () => +(bar && bar.querySelector('[data-rr]').value) || 1;
+  const voice = () => { const id = bar && bar.querySelector('[data-rv]').value; return voiceList().find(v => v.id === id) || pickVoice(); };
+
+  async function loop() {
+    const s = sess;
+    while (s === sess && s.playing) {
+      const cur = await s.source.at(s.i);
+      if (s !== sess || !s.playing) return;
+      if (!cur) { stop(); toast('Finished reading'); return; }
+      highlight(cur.range, s.source.scroller);
+      setPlayIcon();
+      const v = voice(), r = rate();
+      if (v && v.kind === 'natural') s.source.at(s.i + 1).then(n => { if (n && s === sess) synth(n.text, v, r); }).catch(() => {});
+      let ok = await speakOne(cur.text, v, r);
+      if (ok === 'fail') { const sys = voiceList().find(x => x.kind === 'system'); if (sys) { bar.querySelector('[data-rv]').value = sys.id; setLS('voice', sys.id); continue; } stop(); return; }
+      if (!ok || s !== sess || !s.playing) return;
+      s.i++;
+    }
+  }
+  function play() { if (!sess) return; sess.playing = true; setPlayIcon(); loop(); }
+  function pause() { if (!sess) return; sess.playing = false; stopAudio(); setPlayIcon(); }
+  function jump(i) { if (!sess) return; stopAudio(); sess.i = Math.max(0, i); sess.playing = true; setPlayIcon(); loop(); }
+  function stop() {
+    stopAudio(); highlight(null);
+    if (sess && sess.onStop) sess.onStop();
+    sess = null; if (bar) { bar.remove(); bar = null; }
+  }
+  // source: { at(i) -> Promise<{text, range}|null>, start: index, scroller, owner, label() }
+  async function start(source) {
+    stop();
+    await naturalReady;
+    sess = { source, i: source.start || 0, playing: true, owner: source.owner, label: source.label };
+    ensureBar(); setPlayIcon();
+    // unlock audio on this click (phones need a user tap before sound plays)
+    if (window.speechSynthesis && /Android|iPhone|iPad/i.test(navigator.userAgent)) { try { speechSynthesis.cancel(); } catch (e) {} }
+    loop();
+  }
+  const activeFor = owner => !!(sess && sess.owner === owner);
+
+  // helper for documents where every sentence is known up front
+  function fromList(list, startIdx, scroller, owner) {
+    return { at: i => Promise.resolve(list[i] || null), start: startIdx, scroller, owner, label: () => sess ? `${Math.min(sess.i + 1, list.length)} / ${list.length}` : '' };
+  }
+
+  addEventListener('keydown', e => { if (e.key === 'Escape' && sess && !document.querySelector('#dlgBack:not([hidden])')) stop(); });
+  return { sentencesIn, indexFrom, start, stop, pause, play, fromList, activeFor, get session() { return sess; } };
+})();

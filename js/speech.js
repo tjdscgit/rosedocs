@@ -16,11 +16,11 @@ Q.reader = (() => {
     // long sentences are split at commas or spaces so playback starts quickly and highlighting stays close
     const res = [];
     for (let [a, b] of out) {
-      while (b - a > 260) {
-        const part = text.slice(a, a + 260);
+      while (b - a > 400) {
+        const part = text.slice(a, a + 400);
         let cut = Math.max(part.lastIndexOf('; '), part.lastIndexOf(', '), part.lastIndexOf(': '));
         if (cut < 80) cut = part.lastIndexOf(' ');
-        if (cut < 40) cut = 259;
+        if (cut < 40) cut = 399;
         res.push([a, a + cut + 1]); a = a + cut + 1;
       }
       res.push([a, b]);
@@ -49,10 +49,21 @@ Q.reader = (() => {
       };
       // a short line without closing punctuation (a heading, a list item) ends a sentence by itself
       const spans = []; let from = 0;
-      gr.text.replace(/\n/g, (m, idx) => { const line = gr.text.slice(gr.text.lastIndexOf('\n', idx - 1) + 1, idx).trim(); if (line && line.length < 60 && !/[,;:\-–(]$/.test(line)) { spans.push([from, idx]); from = idx + 1; } return m; });
+      // (a line counts as short when it stops well before the usual line width on this page)
+      const lens = gr.text.split('\n').map(l => l.trim().length).filter(n => n > 0).sort((a, b) => a - b);
+      const usual = lens.length ? lens[Math.floor(lens.length * 0.75)] : 0;
+      gr.text.replace(/\n/g, (m, idx) => {
+        const line = gr.text.slice(gr.text.lastIndexOf('\n', idx - 1) + 1, idx).trim(), next = gr.text.slice(idx + 1, idx + 3).trim();
+        const nextPart = gr.parts.find(q => q.start >= idx + 1), prevPart = [...gr.parts].reverse().find(q => q.start < idx);
+        const fs = q => q ? parseFloat(q.node.parentElement.style.fontSize) || 0 : 0;
+        const sizeChange = fs(prevPart) && fs(nextPart) && Math.abs(fs(prevPart) - fs(nextPart)) / Math.max(fs(prevPart), fs(nextPart)) > 0.12;
+        const short = line.length < (usual < 45 ? 60 : Math.min(60, usual * 0.7));
+        if (line && !/[,;:\-–(]$/.test(line) && (sizeChange || (short && /^[^\p{Ll}]/u.test(next)))) { spans.push([from, idx]); from = idx + 1; }
+        return m;
+      });
       spans.push([from, gr.text.length]);
       const parts = [];
-      for (const [f, t] of spans) for (const [a, b] of splitSentences(gr.text.slice(f, t))) parts.push([a + f, b + f]);
+      for (const [f, t] of spans) for (const [a, b] of splitSentences(gr.text.slice(f, t).replace(/[\n\r]/g, ' '))) parts.push([a + f, b + f]);
       for (let [a, b] of parts) {
         while (a < b && /\s/.test(gr.text[a])) a++;
         while (b > a && /\s/.test(gr.text[b - 1])) b--;
@@ -132,14 +143,33 @@ Q.reader = (() => {
   const cache = new Map(); // natural audio prefetch: key -> Promise<{samples,sampleRate}>
   const keyOf = (t, v, r) => v + '|' + r + '|' + t;
   const audio = () => { actx = actx || new AudioContext(); if (actx.state === 'suspended') actx.resume(); return actx; };
+  // monthly limit on this device, so the PC and the phone together stay inside Google's free million characters
+  const month = () => new Date().toISOString().slice(0, 7);
+  const usage = () => { try { const u = JSON.parse(LS('gusage') || '{}'); return u.month === month() ? u.chars : 0; } catch (e) { return 0; } };
+  const limit = () => +(LS('glimit') || 450000);
+  const addUsage = n => setLS('gusage', JSON.stringify({ month: month(), chars: usage() + n }));
+  // cut the silence Google puts at both ends, so sentences flow on without gaps
+  function trim(buf) {
+    const d = buf.getChannelData(0), th = 0.004, sr = buf.sampleRate;
+    let a = 0, b = d.length - 1;
+    while (a < d.length && Math.abs(d[a]) < th) a++;
+    while (b > a && Math.abs(d[b]) < th) b--;
+    a = Math.max(0, a - Math.round(sr * 0.02)); b = Math.min(d.length - 1, b + Math.round(sr * 0.14));
+    if (b - a < sr * 0.05) return buf;
+    const out = audio().createBuffer(buf.numberOfChannels, b - a + 1, sr);
+    for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(a, b + 1), c);
+    return out;
+  }
   async function googleAudio(text, voice, rate) {
+    if (usage() + text.length > limit()) throw new Error(`this device has used its ${limit().toLocaleString()} free characters for this month`);
     const body = { input: { text }, voice: { languageCode: voice.lang, name: voice.name }, audioConfig: { audioEncoding: 'MP3', speakingRate: rate } };
     let r = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize?key=' + encodeURIComponent(gkey()), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     let j = await r.json();
     if (!r.ok && /speaking_?rate|speakingRate/i.test(j.error && j.error.message || '')) { delete body.audioConfig.speakingRate; r = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize?key=' + encodeURIComponent(gkey()), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); j = await r.json(); }
     if (!r.ok) throw new Error(j.error && j.error.message || 'Google voice error ' + r.status);
+    addUsage(text.length);
     const bin = Uint8Array.from(atob(j.audioContent), c => c.charCodeAt(0));
-    return audio().decodeAudioData(bin.buffer);
+    return trim(await audio().decodeAudioData(bin.buffer));
   }
   async function deskAudio(text, voice, rate) {
     const a = await desk.speak({ text, voice: voice.id.slice(2), speed: rate });
@@ -276,9 +306,10 @@ Q.reader = (() => {
 
   async function voiceSettings() {
     const was = sess && sess.playing; if (was) pause();
-    const v = await Q.dialog({ title: 'Voice settings', ok: 'Save', body: `<p>For the most natural voices, ROSEdocs can use Google's online voices, including Australian ones. Paste a Google Cloud Text-to-Speech API key below. It is stored only on this device. Leave it empty to use the voices built into this device.</p><label>Google API key</label><input type="text" name="k" autocomplete="off" spellcheck="false" placeholder="AIza…" value="${esc(gkey())}">` });
+    const v = await Q.dialog({ title: 'Voice settings', ok: 'Save', body: `<p>For the most natural voices, ROSEdocs can use Google's online voices, including Australian ones. Paste a Google Cloud Text-to-Speech API key below. It is stored only on this device. Leave it empty to use the voices built into this device.</p><label>Google API key</label><input type="text" name="k" autocomplete="off" spellcheck="false" placeholder="AIza…" value="${esc(gkey())}"><label>Monthly limit for this device (characters)</label><input type="number" name="l" min="0" max="1000000" step="10000" value="${limit()}"><p style="color:var(--mute);font-size:13px">Used this month on this device: ${usage().toLocaleString()} characters. Google's HD voices are free for 1,000,000 characters a month across all your devices, so keep the PC and phone limits added together under that. When a device reaches its limit, it switches to its own voices until next month.</p>` });
     if (v) {
       setLS('gkey', (v.k || '').trim()); cache.clear();
+      if (v.l !== '' && !isNaN(+v.l)) setLS('glimit', String(Math.max(0, Math.min(1000000, Math.round(+v.l)))));
       googleReady = loadGoogle(); await googleReady;
       if (gvoices.length) { setLS('voice', (gvoices.find(x => x.lang === 'en-AU') || gvoices[0]).id); toast(`${gvoices.length} Google voices ready`); }
       if (bar) fillVoices();

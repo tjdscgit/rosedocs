@@ -1,6 +1,6 @@
 /* ROSEdocs offline support for the phone and web app: keeps the app and its libraries on the device,
    and receives files shared from Google Drive or other apps. */
-const VERSION = 'rosedocs-1.4.0';
+const VERSION = 'rosedocs-1.4.1';
 const APP = ["./", "index.html", "css/app.css", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "js/core.js", "js/legacy.js", "js/xlsxio.js", "js/writer.js", "js/sheets.js", "js/pdfedit.js", "js/slides.js", "js/speech.js", "js/main.js"];
 const LIBS = [
 "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js",

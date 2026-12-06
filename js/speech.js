@@ -96,8 +96,26 @@ Q.reader = (() => {
     if (/natural|neural|online|google|premium|enhanced/i.test(v.name)) s -= 0.5;
     return s;
   }
+  /* Google Cloud voices (online): the key is kept only on this device */
+  let gvoices = [];
+  const gkey = () => LS('gkey') || '';
+  const ACC = { 'en-AU': 'Australian', 'en-GB': 'British', 'en-US': 'American', 'en-IN': 'Indian' };
+  async function loadGoogle() {
+    gvoices = [];
+    const k = gkey(); if (!k) return;
+    try {
+      const r = await fetch('https://texttospeech.googleapis.com/v1/voices?key=' + encodeURIComponent(k));
+      const j = await r.json(); if (!r.ok) throw new Error(j.error && j.error.message || r.status);
+      const rank = n => /Chirp3-HD/.test(n) ? 0 : /Chirp-HD/.test(n) ? 1 : /Studio/.test(n) ? 2 : /Neural2/.test(n) ? 3 : 9;
+      gvoices = (j.voices || []).filter(v => ACC[v.languageCodes[0]] && rank(v.name) < 4)
+        .sort((a, b) => ['en-AU', 'en-GB', 'en-US', 'en-IN'].indexOf(a.languageCodes[0]) - ['en-AU', 'en-GB', 'en-US', 'en-IN'].indexOf(b.languageCodes[0]) || rank(a.name) - rank(b.name) || a.name.localeCompare(b.name))
+        .map(v => ({ id: 'g:' + v.name, kind: 'google', lang: v.languageCodes[0], name: v.name, label: `${v.name.split('-').pop()} (${ACC[v.languageCodes[0]]}, ${v.ssmlGender === 'FEMALE' ? 'female' : v.ssmlGender === 'MALE' ? 'male' : 'voice'}${/HD|Studio/.test(v.name) ? ', HD' : ''})` }));
+    } catch (e) { console.warn('google voices', e); toast('Google voices could not load: ' + e.message, 6000); }
+  }
+  let googleReady = loadGoogle();
   function voiceList() {
-    const list = natural.map(v => ({ id: 'n:' + v.id, label: v.name, kind: 'natural' }));
+    const list = gvoices.slice();
+    natural.forEach(v => list.push({ id: 'n:' + v.id, label: v.name, kind: 'natural' }));
     const sys = sysVoices().filter(v => /^en/i.test(v.lang)).sort((a, b) => rankSys(a) - rankSys(b) || a.name.localeCompare(b.name));
     const other = sysVoices().filter(v => !/^en/i.test(v.lang));
     sys.concat(other).forEach(v => list.push({ id: 's:' + v.voiceURI, label: v.name.replace(/^Microsoft |^Google /, '') + ' (' + v.lang + ')', kind: 'system', v }));
@@ -113,9 +131,30 @@ Q.reader = (() => {
   let actx = null, src = null, token = 0;
   const cache = new Map(); // natural audio prefetch: key -> Promise<{samples,sampleRate}>
   const keyOf = (t, v, r) => v + '|' + r + '|' + t;
+  const audio = () => { actx = actx || new AudioContext(); if (actx.state === 'suspended') actx.resume(); return actx; };
+  async function googleAudio(text, voice, rate) {
+    const body = { input: { text }, voice: { languageCode: voice.lang, name: voice.name }, audioConfig: { audioEncoding: 'MP3', speakingRate: rate } };
+    let r = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize?key=' + encodeURIComponent(gkey()), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let j = await r.json();
+    if (!r.ok && /speaking_?rate|speakingRate/i.test(j.error && j.error.message || '')) { delete body.audioConfig.speakingRate; r = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize?key=' + encodeURIComponent(gkey()), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); j = await r.json(); }
+    if (!r.ok) throw new Error(j.error && j.error.message || 'Google voice error ' + r.status);
+    const bin = Uint8Array.from(atob(j.audioContent), c => c.charCodeAt(0));
+    return audio().decodeAudioData(bin.buffer);
+  }
+  async function deskAudio(text, voice, rate) {
+    const a = await desk.speak({ text, voice: voice.id.slice(2), speed: rate });
+    if (!a || !a.samples || !a.samples.length) return null;
+    const buf = audio().createBuffer(1, a.samples.length, a.sampleRate);
+    buf.copyToChannel(a.samples instanceof Float32Array ? a.samples : new Float32Array(a.samples), 0);
+    return buf;
+  }
   function synth(text, voice, rate) {
     const k = keyOf(text, voice.id, rate);
-    if (!cache.has(k)) { cache.set(k, desk.speak({ text, voice: voice.id.slice(2), speed: rate })); if (cache.size > 12) cache.delete(cache.keys().next().value); }
+    if (!cache.has(k)) {
+      const p = voice.kind === 'google' ? googleAudio(text, voice, rate) : deskAudio(text, voice, rate);
+      p.catch(() => cache.delete(k)); cache.set(k, p);
+      if (cache.size > 16) cache.delete(cache.keys().next().value);
+    }
     return cache.get(k);
   }
   function stopAudio() {
@@ -126,18 +165,14 @@ Q.reader = (() => {
   // speak one sentence; resolves true when finished, false when stopped
   function speakOne(text, voice, rate) {
     const my = ++token;
-    if (voice && voice.kind === 'natural') {
-      return synth(text, voice, rate).then(a => new Promise(res => {
+    if (voice && (voice.kind === 'natural' || voice.kind === 'google')) {
+      return synth(text, voice, rate).then(buf => new Promise(res => {
         if (my !== token) return res(false);
-        if (!a || !a.samples || !a.samples.length) return res(true);
-        actx = actx || new AudioContext();
-        if (actx.state === 'suspended') actx.resume();
-        const buf = actx.createBuffer(1, a.samples.length, a.sampleRate);
-        buf.copyToChannel(a.samples instanceof Float32Array ? a.samples : new Float32Array(a.samples), 0);
-        src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination);
+        if (!buf) return res(true);
+        src = audio().createBufferSource(); src.buffer = buf; src.connect(actx.destination);
         src.onended = () => { src = null; res(my === token); };
         src.start();
-      })).catch(e => { console.warn('tts', e); toast('The natural voice could not read this. Switching to a system voice.', 4000); return 'fail'; });
+      })).catch(e => { console.warn('tts', e); toast((voice.kind === 'google' ? 'The Google voice failed: ' + e.message + '. ' : 'The natural voice could not read this. ') + 'Switching to another voice.', 6000); return 'fail'; });
     }
     return new Promise(res => {
       if (!window.speechSynthesis) { toast('This device has no read-aloud voices.', 4000); return res(false); }
@@ -168,6 +203,7 @@ Q.reader = (() => {
       <button class="ib" data-ra="next" title="Next sentence" aria-label="Next sentence">${icon('next')}</button>
       <select data-rr aria-label="Reading speed">${[0.75, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2].map(r => `<option value="${r}">${r}×</option>`).join('')}</select>
       <select data-rv aria-label="Voice"></select>
+      <button class="ib" data-ra="voices" title="Voice settings" aria-label="Voice settings">${icon('gear')}</button>
       <span class="rd-pos" aria-live="off"></span>
       <button class="ib" data-ra="stop" title="Stop reading" aria-label="Stop reading">${icon('close')}</button>`;
     document.body.appendChild(bar);
@@ -180,6 +216,7 @@ Q.reader = (() => {
       else if (a === 'stop') stop();
       else if (a === 'next') jump(sess.i + 1);
       else if (a === 'prev') jump(sess.i - 1);
+      else if (a === 'voices') voiceSettings();
     });
     bar.querySelector('[data-rr]').addEventListener('change', e => { setLS('rate', e.target.value); if (sess && sess.playing) jump(sess.i); });
     bar.querySelector('[data-rv]').addEventListener('change', e => { setLS('voice', e.target.value); if (sess && sess.playing) jump(sess.i); });
@@ -204,9 +241,9 @@ Q.reader = (() => {
       highlight(cur.range, s.source.scroller);
       setPlayIcon();
       const v = voice(), r = rate();
-      if (v && v.kind === 'natural') s.source.at(s.i + 1).then(n => { if (n && s === sess) synth(n.text, v, r); }).catch(() => {});
+      if (v && v.kind !== 'system') [1, 2].forEach(d => s.source.at(s.i + d).then(n => { if (n && s === sess) synth(n.text, v, r).catch(() => {}); }).catch(() => {}));
       let ok = await speakOne(cur.text, v, r);
-      if (ok === 'fail') { const sys = voiceList().find(x => x.kind === 'system'); if (sys) { bar.querySelector('[data-rv]').value = sys.id; setLS('voice', sys.id); continue; } stop(); return; }
+      if (ok === 'fail') { const sys = voiceList().find(x => x.kind !== v.kind); if (sys) { bar.querySelector('[data-rv]').value = sys.id; setLS('voice', sys.id); continue; } stop(); return; }
       if (!ok || s !== sess || !s.playing) return;
       s.i++;
     }
@@ -222,7 +259,8 @@ Q.reader = (() => {
   // source: { at(i) -> Promise<{text, range}|null>, start: index, scroller, owner, label() }
   async function start(source) {
     stop();
-    await naturalReady;
+    await naturalReady; await googleReady;
+    audio(); // start sound on this tap (phones need it)
     sess = { source, i: source.start || 0, playing: true, owner: source.owner, label: source.label };
     ensureBar(); setPlayIcon();
     // unlock audio on this click (phones need a user tap before sound plays)
@@ -234,6 +272,18 @@ Q.reader = (() => {
   // helper for documents where every sentence is known up front
   function fromList(list, startIdx, scroller, owner) {
     return { at: i => Promise.resolve(list[i] || null), start: startIdx, scroller, owner, label: () => sess ? `${Math.min(sess.i + 1, list.length)} / ${list.length}` : '' };
+  }
+
+  async function voiceSettings() {
+    const was = sess && sess.playing; if (was) pause();
+    const v = await Q.dialog({ title: 'Voice settings', ok: 'Save', body: `<p>For the most natural voices, ROSEdocs can use Google's online voices, including Australian ones. Paste a Google Cloud Text-to-Speech API key below. It is stored only on this device. Leave it empty to use the voices built into this device.</p><label>Google API key</label><input type="text" name="k" autocomplete="off" spellcheck="false" placeholder="AIza…" value="${esc(gkey())}">` });
+    if (v) {
+      setLS('gkey', (v.k || '').trim()); cache.clear();
+      googleReady = loadGoogle(); await googleReady;
+      if (gvoices.length) { setLS('voice', (gvoices.find(x => x.lang === 'en-AU') || gvoices[0]).id); toast(`${gvoices.length} Google voices ready`); }
+      if (bar) fillVoices();
+    }
+    if (was) play();
   }
 
   addEventListener('keydown', e => { if (e.key === 'Escape' && sess && !document.querySelector('#dlgBack:not([hidden])')) stop(); });

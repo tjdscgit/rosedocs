@@ -159,15 +159,30 @@ window.Q = (() => {
   });
   $('#tabs').addEventListener('keydown', e => { const tab = e.target.closest('.tab'); if (tab && e.key === 'Enter') activate(+tab.dataset.id); });
 
+  /* Send to Drive (PC app): a copy goes into the Google Drive folder, which syncs to the phone */
+  const hasDrive = !!(window.quireDesktop && window.quireDesktop.drive);
+  function driveBtnShow() { const b = $('#driveBtn'); if (b) b.hidden = !(hasDrive && active); }
+  async function sendToDrive() {
+    const d = active; if (!d || !hasDrive) return;
+    try {
+      let name, data;
+      if (!d.dirty && d.orig) { name = d.orig.name; data = new Uint8Array(d.orig.buf); } // untouched file: send it exactly as it is
+      else { toast('Preparing ' + d.name + '…', 6000); const x = await d.api.exportMain(); name = x.name; data = await toBytes(x.data); }
+      const r = await window.quireDesktop.drive.save(name, data);
+      if (r.ok) { toast((r.same ? 'Already in Google Drive: ' : 'Sent to Google Drive: ') + r.path, 5000); d.source = { path: r.path, name: r.name }; if (r.name !== d.name) d.rename(r.name); d.saved(); }
+      else if (!r.canceled) toast('Could not send to Drive: ' + (r.error || 'unknown problem'), 6000);
+    } catch (e) { console.error(e); toast('Could not send to Drive: ' + e.message, 6000); }
+  }
+
   function showHome() {
     active = null; $('#home').style.display = ''; $('#views').classList.remove('on');
-    docs.forEach(d => d.el.classList.remove('on')); renderTabs(); renderRecent(); document.title = 'ROSEdocs';
+    docs.forEach(d => d.el.classList.remove('on')); renderTabs(); renderRecent(); document.title = 'ROSEdocs'; driveBtnShow();
   }
   function activate(id) {
     const d = docs.find(x => x.id === id); if (!d) return;
     active = d; $('#home').style.display = 'none'; $('#views').classList.add('on');
     docs.forEach(x => x.el.classList.toggle('on', x === d));
-    renderTabs(); document.title = d.name + ' · ROSEdocs';
+    renderTabs(); document.title = d.name + ' · ROSEdocs'; driveBtnShow();
     d.api.onShow && d.api.onShow();
   }
   async function close(id) {
@@ -225,10 +240,10 @@ window.Q = (() => {
     if (!kind && head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46) kind = 'pdf';
     if (!kind) { toast('ROSEdocs cannot open .' + (e || 'unknown') + ' files yet', 4000); return; }
     $('#loading').classList.remove('done'); $('#loading').textContent = 'Opening ' + file.name + '…';
-    try { await libsReady(); const d = open(kind, file.name, { file: { name: file.name, ext: e, buf } }); if (d && source) d.source = Object.assign({ name: file.name }, source); }
+    try { await libsReady(); const d = open(kind, file.name, { file: { name: file.name, ext: e, buf } }); if (d) d.orig = { name: file.name, buf }; if (d && source) d.source = Object.assign({ name: file.name }, source); }
     finally { $('#loading').classList.add('done'); }
   }
   const libsReady = () => new Promise(res => { const chk = () => (window.XLSX && window.HyperFormula && window.pdfjsLib && window.PDFLib && window.mammoth && window.docx && window.ExcelJS && window.JSZip && window.PptxGenJS) ? res() : setTimeout(chk, 100); chk(); });
 
-  return { $, esc, icon, tb, toast, dialog, confirmBox, saveFile, editors, docs, open, openFile, showHome, activate, close, ext, libsReady, renderRecent, get active() { return active; } };
+  return { $, esc, icon, tb, toast, dialog, confirmBox, saveFile, sendToDrive, editors, docs, open, openFile, showHome, activate, close, ext, libsReady, renderRecent, get active() { return active; } };
 })();

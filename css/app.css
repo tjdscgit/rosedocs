@@ -280,3 +280,12 @@ body.dragging .drop,body.dragging #stage{outline:3px dashed var(--accent);outlin
 }
 @media(pointer:coarse){#dropHint{display:none}}
 body:has(.rd-bar) .w-scroll,body:has(.rd-bar) .p-view{padding-bottom:90px}
+/* Send to Drive (PC app) */
+.drive-btn{display:inline-flex;align-items:center;gap:6px}
+.drive-btn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+.drive-btn[hidden]{display:none}
+.drive-home{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 0;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.drive-home[hidden]{display:none}
+.drive-home>div{flex:1;min-width:220px;display:flex;flex-direction:column;gap:2px}
+.drive-home span{color:var(--mute);font-size:13.5px;word-break:break-all}
+@media(max-width:600px){.drive-btn span{display:none}}

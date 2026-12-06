@@ -287,6 +287,7 @@
     setTimeout(fit, 30);
 
     return {
+      exportMain: async () => { if (editing) stopEdit(); return { name: doc.name.replace(/\.[^.]+$/, '') + '.pptx', data: await toPptx(deck) }; },
       serialize: () => { if (editing) { const it = item(editing); const t = stage.querySelector(`[data-id="${editing}"] .sl-txt`); if (it && t) it.html = sanitize(t.innerHTML); } return { deck: JSON.parse(JSON.stringify(deck)) }; },
       onShow: () => { fit(); },
       destroy: () => ro.disconnect()

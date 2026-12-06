@@ -36,6 +36,16 @@
   document.querySelector('[data-open]').addEventListener('click', pick);
   $('#openBtnTop').addEventListener('click', pick);
   $('#homeBtn').addEventListener('click', () => Q.showHome());
+  // PC app: Google Drive folder
+  const dv = window.quireDesktop && window.quireDesktop.drive;
+  if (window.quireDesktop && window.quireDesktop.version) $('#homeBtn').title = 'Home · ROSEdocs ' + window.quireDesktop.version;
+  if (dv) {
+    const showDrive = async () => { const i = await dv.info(); $('#driveHome').hidden = false; $('#driveWhere').textContent = i.folder ? 'Files go to ' + i.folder : (i.detected ? 'Found Google Drive at ' + i.detected + '. Choose a folder in it to send files to.' : 'Choose your Google Drive folder, and files you send will show up on your phone.'); $('#driveChange').textContent = i.folder ? 'Change folder' : 'Choose folder'; };
+    showDrive();
+    $('#driveBtn').addEventListener('click', () => Q.sendToDrive());
+    $('#driveChange').addEventListener('click', async () => { if (await dv.choose()) showDrive(); });
+    $('#driveCopy').addEventListener('click', async () => { const r = await dv.copy(); showDrive(); if (r.ok) Q.toast(r.names.length ? `Copied ${r.names.length} file${r.names.length === 1 ? '' : 's'} to Google Drive` : 'Nothing copied', 5000); });
+  }
   $('#fileInput').addEventListener('change', async e => { for (const f of [...e.target.files]) await Q.openFile(f); e.target.value = ''; });
 
   let depth = 0;

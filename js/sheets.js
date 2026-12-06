@@ -711,6 +711,7 @@
 
     render(); setTimeout(() => wrap.focus({ preventScroll: true }), 50);
     return {
+      exportMain: async () => { if (editing) commit(); return { name: doc.name.replace(/\.[^.]+$/, '') + '.xlsx', data: await XlsxIO.write(sheetsForXlsx()) }; },
       serialize: () => ({ sheets: hf.getSheetNames().map(nm => { const id = hf.getSheetId(nm), m = meta[id] || {}; return { name: nm, data: hf.getSheetSerialized(id), fmt: [...(m.fmt || new Map())], widths: m.widths || [], frozen: !!m.frozen, merges: m.merges || [], charts: m.charts || [] }; }) }),
       onShow: () => { render(); wrap.focus({ preventScroll: true }); },
       destroy: () => { ro.disconnect(); hf.destroy(); },

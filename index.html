@@ -19,6 +19,7 @@
     <span>ROSEdocs</span>
   </button>
   <nav class="tabs" id="tabs" aria-label="Open files"></nav>
+  <button class="btn ghost drive-btn" id="driveBtn" hidden title="Put a copy of this file in your Google Drive folder, so you can open it on your phone"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 4h7l6 10.5-3.5 6h-12L2.5 14.5z"/><path d="M8.5 4 15 15.5M15.5 4 9 15.5M2.5 14.5h13M6 20.5l3.5-6"/></svg><span>Send to Drive</span></button>
   <button class="btn ghost" id="openBtnTop" title="Open a file (Ctrl+O)">Open</button>
   <input type="file" id="fileInput" hidden multiple accept=".pptx,.ppsx,.potx,.ppt,.docx,.doc,.rtf,.odt,.txt,.md,.html,.htm,.xlsx,.xlsm,.xls,.xlsb,.ods,.csv,.tsv,.json,.numbers,.pdf">
 </header>
@@ -47,6 +48,11 @@
         </button>
       </div>
       <div class="drop" id="dropHint">Or drop files anywhere on this window</div>
+      <div class="drive-home" id="driveHome" hidden>
+        <div><b>Google Drive</b><span id="driveWhere">Pick the Drive folder to send files to, and they will show up on your phone.</span></div>
+        <button class="btn" id="driveCopy">Copy files to Drive…</button>
+        <button class="btn ghost" id="driveChange">Choose folder</button>
+      </div>
       <div class="recent-wrap">
         <h2>Recent on this device</h2>
         <ul class="recent" id="recent"></ul>

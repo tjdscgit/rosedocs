@@ -11,7 +11,7 @@
     const el = doc.el;
     el.innerHTML = `
       <div class="ribbon">
-        <div class="grp">${tb('save', 'Save PDF', 'save')}${tb('undo', 'Undo (Ctrl+Z)', 'undo')}${tb('redo', 'Redo (Ctrl+Y)', 'redo')}${tb('read', 'Read aloud from this page or the selected text', 'read')}</div>
+        <div class="grp">${tb('save', 'Save PDF', 'save')}${tb('undo', 'Undo (Ctrl+Z)', 'undo')}${tb('redo', 'Redo (Ctrl+Y)', 'redo')}${tb('read', 'Read aloud from this page or the selected text', icon('read') + '<span>Read aloud</span>')}</div>
         <div class="grp tools">${tb('t-select', 'Select text and move marks', 'select')}${tb('t-text', 'Add text', 'text')}${tb('t-pen', 'Draw', 'pen')}${tb('t-hl', 'Highlight', 'hl')}${tb('t-box', 'Rectangle', 'rect')}${tb('t-white', 'White-out (cover content)', 'white')}${tb('t-edit', 'Edit existing text: click a line of PDF text to change it', 'editText')}${tb('t-redact', 'Redact: permanently remove what is under the box', 'redact')}${tb('image', 'Add picture', 'image')}${tb('sign', 'Add signature', 'sign')}</div>
         <div class="grp p-props">
           <select data-k="font" title="Font" aria-label="Font"><option>Helvetica</option><option>Times</option><option>Courier</option></select>
@@ -454,10 +454,10 @@
     }
 
     /* ---------- save with pdf-lib ---------- */
-    async function save() {
+    async function save(quick) {
       const base = doc.name.replace(/\.[^.]+$/, '');
       const needsFlat = pages.filter(p => p.ann.some(a => a.kind === 'redact' || a.kind === 'wipe')).length;
-      const v = await dialog({ title: 'Save PDF', ok: 'Save', body: `<label>File name</label><input type="text" name="n" value="${esc(base)}"><p>Your text, drawings, highlights, pictures, signatures, form answers and page changes are written into the PDF.</p>${fields.length ? '<label><input type="checkbox" name="flat"> Lock the form so answers can no longer be changed</label>' : ''}${needsFlat ? `<p>${needsFlat} page${needsFlat === 1 ? ' has' : 's have'} redactions or replaced text. ${needsFlat === 1 ? 'That page is' : 'Those pages are'} saved as a high-resolution image so the removed content is truly gone; text there can no longer be selected.</p>` : ''}` });
+      const v = quick ? { n: base } : await dialog({ title: 'Save PDF', ok: 'Save', body: `<label>File name</label><input type="text" name="n" value="${esc(base)}"><p>Your text, drawings, highlights, pictures, signatures, form answers and page changes are written into the PDF.</p>${fields.length ? '<label><input type="checkbox" name="flat"> Lock the form so answers can no longer be changed</label>' : ''}${needsFlat ? `<p>${needsFlat} page${needsFlat === 1 ? ' has' : 's have'} redactions or replaced text. ${needsFlat === 1 ? 'That page is' : 'Those pages are'} saved as a high-resolution image so the removed content is truly gone; text there can no longer be selected.</p>` : ''}` });
       if (!v) return; const name = (v.n || 'Document').trim();
       try {
         toast('Saving…', 6000);
@@ -529,13 +529,15 @@
           }
         }
         const bytes = await out.save();
+        if (quick) return { name: name + '.pdf', data: bytes };
         if (await saveFile(name + '.pdf', bytes)) { doc.rename(name + '.pdf'); doc.saved(); }
-      } catch (e) { console.error(e); toast('Could not save this PDF: ' + e.message, 6000); }
+      } catch (e) { if (quick) throw e; console.error(e); toast('Could not save this PDF: ' + e.message, 6000); }
     }
 
     let rz; const ro = new ResizeObserver(() => { if (zoom === 'fit' && el.classList.contains('on')) { clearTimeout(rz); rz = setTimeout(() => layout(true), 200); } }); ro.observe(view);
     init();
     return {
+      exportMain: () => save(true),
       serialize: () => ({ sources: sources.map(s => s.bytes), pages: JSON.parse(JSON.stringify(pages)), formVals }),
       onShow: () => {},
       destroy: () => { if (Q.reader.activeFor(doc)) Q.reader.stop(); ro.disconnect(); io && io.disconnect(); sources.forEach(s => s.pdf.destroy()); }

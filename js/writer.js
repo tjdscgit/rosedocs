@@ -19,7 +19,7 @@
     const el = doc.el;
     el.innerHTML = `
       <div class="ribbon">
-        <div class="grp">${tb('save', 'Save as…', 'save')}${tb('undo', 'Undo (Ctrl+Z)', 'undo')}${tb('redo', 'Redo (Ctrl+Y)', 'redo')}${tb('read', 'Read aloud from the cursor', 'read')}</div>
+        <div class="grp">${tb('save', 'Save as…', 'save')}${tb('undo', 'Undo (Ctrl+Z)', 'undo')}${tb('redo', 'Redo (Ctrl+Y)', 'redo')}${tb('read', 'Read aloud from the cursor', icon('read') + '<span>Read aloud</span>')}</div>
         <div class="grp">
           <select data-k="block" title="Paragraph style" aria-label="Paragraph style" style="width:118px">
             <option value="p">Normal</option><option value="title">Title</option><option value="h1">Heading 1</option><option value="h2">Heading 2</option><option value="h3">Heading 3</option><option value="blockquote">Quote</option><option value="pre">Code</option>
@@ -276,6 +276,7 @@
     }
 
     return {
+      exportMain: async () => { clearHits(); return { name: baseName(doc.name) + '.docx', data: await toDocx(paper) }; },
       serialize: () => { clearHits(); return { html: paper.innerHTML }; },
       onShow: () => counts(),
       destroy: () => { document.removeEventListener('selectionchange', onSel); if (Q.reader.activeFor(doc)) Q.reader.stop(); }

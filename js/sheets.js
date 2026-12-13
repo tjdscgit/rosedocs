@@ -177,7 +177,7 @@
       const bot = (nRows - end) * ROWH; if (bot > 0) html += `<tr style="height:${bot}px"><td colspan="${nCols + 1}" style="padding:0;border:0;height:${bot}px"></td></tr>`;
       tbl.innerHTML = html + '</tbody>';
       $('.s-merges').innerHTML = mh;
-      grid.style.width = colX[nCols] + 'px';
+      grid.style.width = colX[nCols] + 'px'; tbl.style.width = colX[nCols] + 'px';
       drawSel(); renderTabs(); renderCharts();
     }
     scr.addEventListener('scroll', () => { const s = Math.max(0, Math.floor(scr.scrollTop / ROWH) - 8); if (Math.abs(s - vr[0]) > 4 || scr.scrollTop / ROWH + scr.clientHeight / ROWH > vr[1] - 2) render(); });

@@ -1,0 +1,23 @@
+{
+  "version": "1.4.4",
+  "minDesktop": "1.4.4",
+  "files": [
+    "index.html",
+    "manifest.webmanifest",
+    "css/app.css",
+    "js/core.js",
+    "js/legacy.js",
+    "js/main.js",
+    "js/pdfedit.js",
+    "js/sheets.js",
+    "js/slides.js",
+    "js/speech.js",
+    "js/writer.js",
+    "js/xlsxio.js",
+    "icons/apple-touch-icon.png",
+    "icons/icon-192.png",
+    "icons/icon-512.png",
+    "icons/maskable-192.png",
+    "icons/maskable-512.png"
+  ]
+}
